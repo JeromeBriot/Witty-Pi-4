@@ -614,11 +614,18 @@ gpio_wfi()
   if [ "$GPIO_BACKEND" == "wiringpi" ]; then
     gpio -g wfi $pin $edge
   else
-    # libgpiod: gpiomon blocks until the edge event [EVO-01]
-    if [ "$edge" == "falling" ]; then
-      gpiomon --silent --falling-edge $pin
+    # [BUG-CRIT-04] gpiomon requires the gpiochip argument; support both
+    # libgpiod 1.x and 2.x command line interfaces
+    if gpiomon --help 2>&1 | grep -q -- '--edges'; then
+      # libgpiod 2.x interface (confirmed v2.2.1 on trixie): edges and chip
+      gpiomon --edges "$edge" --chip gpiochip0 "$pin" > /dev/null
     else
-      gpiomon --silent --rising-edge $pin
+      # libgpiod 1.x interface
+      if [ "$edge" == "falling" ]; then
+        gpiomon --silent --falling-edge gpiochip0 "$pin"
+      else
+        gpiomon --silent --rising-edge gpiochip0 "$pin"
+      fi
     fi
   fi
 }
@@ -635,7 +642,7 @@ acquire_lock()
     if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
       log "Another instance is already running (PID $holder), aborting."
     else
-      # stale lock, take over — verify the write actually succeeded [BUG-MIN-12]
+      # stale lock, take over - verify the write actually succeeded [BUG-MIN-12]
       if echo $$ > "$lockfile" 2>/dev/null; then
         return 0
       fi
