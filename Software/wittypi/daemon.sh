@@ -14,8 +14,11 @@ cur_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 acquire_lock || exit 1
 trap release_lock EXIT
 
-# handle SIGTERM gracefully: run shutdown sequence [BUG-MIN-11]
-trap 'log "SIGTERM received, running shutdown sequence..."; "$cur_dir/beforeShutdown.sh" >> "$cur_dir/wittyPi.log" 2>&1; do_shutdown $HALT_PIN $has_mc' TERM
+# [BUG-MAJ-12] SIGTERM stops the daemon; it must not power off the Pi.
+# The shutdown sequence is reserved for real shutdown commands
+# (button, alarms); the MCU cuts power at system halt via TXD.
+# The EXIT trap (release_lock) frees the lock on graceful exit.
+trap 'log "SIGTERM received, stopping daemon."; exit 143' TERM
 
 TIME_UNKNOWN=1
 # Initialize firmware variables so they are safe even if MCU is absent [BUG-MAJ-05]

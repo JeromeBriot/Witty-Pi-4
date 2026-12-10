@@ -13,9 +13,17 @@ if [ -z "$my_dir" ] ; then
 fi
 . $my_dir/utilities.sh
 
+# [EVO-10] stop the daemon service while configuring, restore it on exit
+wittypi_service_stop
 # single-instance lock [EVO-03]
-acquire_lock || { echo 'Another wittyPi instance is running, aborting.'; exit 1; }
-trap release_lock EXIT
+if ! acquire_lock; then
+  wittypi_service_restart
+  echo 'Another wittyPi instance is running, aborting.'
+  exit 1
+fi
+trap 'release_lock; wittypi_service_restart' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo '================================================================================'
 echo '|                                                                              |'

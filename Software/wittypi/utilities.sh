@@ -666,6 +666,43 @@ release_lock()
   rm -f "$wittypi_home/.wittypi.lock" 2>/dev/null
 }
 
+# Service management helpers [EVO-10]
+WITTYPI_SERVICE=wittypi
+WITTYPI_SERVICE_WAS_ACTIVE=0
+
+wittypi_service_is_active()
+{
+  command -v systemctl > /dev/null 2>&1 || return 1
+  systemctl is-active --quiet "$WITTYPI_SERVICE" 2>/dev/null
+}
+
+# Stop the daemon service while wittyPi.sh runs, remembering the initial
+# state so it can be restored on exit; wait for the lock to be released.
+wittypi_service_stop()
+{
+  if wittypi_service_is_active; then
+    WITTYPI_SERVICE_WAS_ACTIVE=1
+    log "Stopping $WITTYPI_SERVICE service while configuring..."
+    systemctl stop "$WITTYPI_SERVICE" 2>/dev/null
+    local i=0
+    while [ -f "$wittypi_home/.wittypi.lock" ] && [ $i -lt 20 ]; do
+      sleep 0.5
+      i=$((i+1))
+    done
+  fi
+}
+
+wittypi_service_restart()
+{
+  if [ "$WITTYPI_SERVICE_WAS_ACTIVE" == "1" ]; then
+    if command -v systemctl > /dev/null 2>&1; then
+      log "Restarting $WITTYPI_SERVICE service..."
+      systemctl start "$WITTYPI_SERVICE" 2>/dev/null
+    fi
+    WITTYPI_SERVICE_WAS_ACTIVE=0
+  fi
+}
+
 do_shutdown()
 {
   local halt_pin=$1
