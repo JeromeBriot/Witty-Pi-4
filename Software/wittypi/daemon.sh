@@ -10,7 +10,17 @@ cur_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # utilities
 . "$cur_dir/utilities.sh"
 
+# single-instance lock [EVO-03]
+acquire_lock || exit 1
+trap release_lock EXIT
+
+# handle SIGTERM gracefully: run shutdown sequence [BUG-MIN-11]
+trap 'log "SIGTERM received, running shutdown sequence..."; "$cur_dir/beforeShutdown.sh" >> "$cur_dir/wittyPi.log" 2>&1; do_shutdown $HALT_PIN $has_mc' TERM
+
 TIME_UNKNOWN=1
+# Initialize firmware variables so they are safe even if MCU is absent [BUG-MAJ-05]
+firmwareID=0
+firmwareRev=0
 log "Witty Pi daemon (v${SOFTWARE_VERSION}) is started."
 
 # system information
@@ -30,15 +40,21 @@ if one_wire_confliction ; then
   exit
 fi
 
-# do not run further if wiringPi is not installed
-if ! hash gpio 2>/dev/null; then
-  log 'Seems wiringPi is not installed, please run again the latest installation script to fix this.'
-  exit
+# do not run further if GPIO tools are not available [EVO-01]
+if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+  if ! hash gpio 2>/dev/null; then
+    log 'Seems wiringPi is not installed, please run again the latest installation script to fix this.'
+    exit
+  fi
+else
+  if ! hash pinctrl 2>/dev/null || ! hash gpiomon 2>/dev/null; then
+    log 'Seems libgpiod/pinctrl is not installed, please install libgpiod2 and gpiod.'
+    exit
+  fi
 fi
 
 # make sure the halt pin is input with internal pull up
-gpio -g mode $HALT_PIN up
-gpio -g mode $HALT_PIN in
+gpio_mode_in_pullup $HALT_PIN
 
 
 # check if micro controller presents
@@ -57,7 +73,7 @@ done
 if [ $has_mc == 1 ] ; then
 
   # log the I2C_CONF_RTC_OFFSET
-  offset=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_RTC_OFFSET)
+  offset=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_RTC_OFFSET) || { log 'Bus error reading RTC offset, skipping.'; offset='0x00'; }
   log "RTC offset register has value $offset"
 
   # make sure register I2C_RTC_CTRL1 is 0
@@ -73,15 +89,15 @@ if [ $has_mc == 1 ] ; then
   fi
 
   # check if system was shut down because of low-voltage
-  recovery=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_LV_SHUTDOWN)
+  recovery=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_LV_SHUTDOWN) || { log 'Bus error reading LV shutdown flag.'; recovery='0x00'; }
   if [ $recovery == '0x01' ]; then
     log 'System was previously shut down because of low-voltage.'
   fi
   # print out firmware ID
-  firmwareID=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ID)
+  firmwareID=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ID) || { log 'Bus error reading firmware ID.'; firmwareID='0x00'; }
   log "Firmware ID: $firmwareID"
   # print out firmware revision
-  firmwareRev=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_FW_REVISION)
+  firmwareRev=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_FW_REVISION) || { log 'Bus error reading firmware revision.'; firmwareRev='0x00'; }
   log "Firmware Revison: $firmwareRev"
   # print out current voltages and current
   vout=$(get_output_voltage)
@@ -94,18 +110,19 @@ if [ $has_mc == 1 ] ; then
   fi
 
   # if temperature sensor thresholds are not set, set them now
-  btp=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_BELOW_TEMP_POINT)
-  otp=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_OVER_TEMP_POINT)
+  btp=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_BELOW_TEMP_POINT) || { log 'Bus error reading below temp point.'; btp='0x00'; }
+  otp=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_OVER_TEMP_POINT) || { log 'Bus error reading over temp point.'; otp='0x00'; }
   if [ $btp == '0x00' ] && [ $otp == '0x00' ]; then
-    i2cset -y 0x01 $I2C_MC_ADDRESS $I2C_LM75B_THYST 0x004b w
-    i2cset -y 0x01 $I2C_MC_ADDRESS $I2C_LM75B_TOS 0x0050 w
+    # 16-bit write preserved from original code, now with ${I2C_BUS} [BUG-MAJ-07]
+    i2c_write_word ${I2C_BUS} $I2C_MC_ADDRESS $I2C_LM75B_THYST 0x004b
+    i2c_write_word ${I2C_BUS} $I2C_MC_ADDRESS $I2C_LM75B_TOS 0x0050
   fi
 fi
 
 # check and clear alarm flags
 if [ $has_mc == 1 ] ; then
-  flag1=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_FLAG_ALARM1)
-  flag2=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_FLAG_ALARM2)
+  flag1=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_FLAG_ALARM1) || { log 'Bus error reading alarm1 flag.'; flag1='0'; }
+  flag2=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_FLAG_ALARM2) || { log 'Bus error reading alarm2 flag.'; flag2='0'; }
   if [ "$flag1" == "1" ]; then
     # woke up by alarm 1 (startup)
     log 'System startup as scheduled.'
@@ -116,7 +133,7 @@ if [ $has_mc == 1 ] ; then
   fi
   clear_alarm_flags
 
-  reason=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ACTION_REASON)
+  reason=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ACTION_REASON) || { log 'Bus error reading startup reason.'; reason='0x00'; }
   if [ "$reason" == $REASON_ALARM1 ]; then
     log 'System starts up because scheduled startup is due.'
   elif [ "$reason" == $REASON_CLICK ]; then
@@ -151,16 +168,14 @@ fi
 
 # L3V7 only: make sure CHRG_PIN and STDBY_PIN are input with internal pull-up
 if [ $(($firmwareID)) -eq 55 ]; then
-  gpio -g mode $CHRG_PIN up
-  gpio -g mode $CHRG_PIN in
-  gpio -g mode $STDBY_PIN up
-  gpio -g mode $STDBY_PIN in
+  gpio_mode_in_pullup $CHRG_PIN
+  gpio_mode_in_pullup $STDBY_PIN
 fi
 
 # delay until GPIO pin state gets stable
 counter=0
 while [ $counter -lt 5 ]; do  # increase this value if it needs more time
-  if [ $(gpio -g read $HALT_PIN) == '1' ] ; then
+  if [ $(gpio_read $HALT_PIN) == '1' ] ; then
     counter=$(($counter+1))
   else
     counter=0
@@ -183,23 +198,23 @@ fi
 
 # indicates system is up
 log "Send out the SYS_UP signal via GPIO-$SYSUP_PIN pin."
-gpio -g mode $SYSUP_PIN out
-gpio -g write $SYSUP_PIN 1
+gpio_mode $SYSUP_PIN out
+gpio_write $SYSUP_PIN 1
 sleep 0.1
-gpio -g write $SYSUP_PIN 0
+gpio_write $SYSUP_PIN 0
 sleep 0.1
-gpio -g write $SYSUP_PIN 1
+gpio_write $SYSUP_PIN 1
 sleep 0.1
-gpio -g write $SYSUP_PIN 0
+gpio_write $SYSUP_PIN 0
 sleep 0.1
-gpio -g mode $SYSUP_PIN in
+gpio_mode $SYSUP_PIN in
 
 # wait for GPIO-4 (BCM naming) falling, or alarm 2 (shutdown)
 log 'Pending for incoming shutdown command...'
-gpio -g wfi $HALT_PIN falling
+gpio_wfi $HALT_PIN falling
 
 if [ $has_mc == 1 ] ; then
-  reason=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ACTION_REASON)
+  reason=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ACTION_REASON) || { log 'Bus error reading startup reason.'; reason='0x00'; }
   if [ "$reason" == $REASON_ALARM2 ]; then
     log 'Shutting down system because scheduled shutdown is due.'
   elif [ "$reason" == $REASON_CLICK ]; then

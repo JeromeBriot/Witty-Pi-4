@@ -1,0 +1,13 @@
+[Unit]
+Description=Witty Pi daemon
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/home/pi/wittypi/daemon.sh
+ExecStop=/bin/kill -TERM $MAINPID
+TimeoutStopSec=30
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

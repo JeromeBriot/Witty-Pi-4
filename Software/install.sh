@@ -1,5 +1,5 @@
-[ -z $BASH ] && { exec bash "$0" "$@" || exit; }
 #!/bin/bash
+[ -z $BASH ] && { exec bash "$0" "$@" || exit; }
 # file: install.sh
 #
 # This script will install required software for Witty Pi.
@@ -17,6 +17,64 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/wittypi"
 
 # error counter
 ERR=0
+
+# GPIO backend selection (must be defined before use) [BUG-MIN-09]
+GPIO_BACKEND=${GPIO_BACKEND:-pinctrl}
+
+# fallback for SUDO_USER when run via sudo su [BUG-MIN-05]
+SUDO_USER=${SUDO_USER:-root}
+
+# SHA-256 checksums for downloaded artifacts [SEC-04]
+# Loaded from checksums.env next to this script; all values must be pinned
+# (fail-closed: SKIP_VERIFICATION blocks installation).
+CHECKSUMS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/checksums.env"
+if [ -f "$CHECKSUMS_FILE" ]; then
+  # Strip CR on load to tolerate CRLF-edited files [STD-07]
+  CHECKSUMS_TMP=$(mktemp /tmp/wittypi-checksums.XXXXXX)
+  sed -e 's/$//' "$CHECKSUMS_FILE" > "$CHECKSUMS_TMP"
+  . "$CHECKSUMS_TMP"
+  rm -f "$CHECKSUMS_TMP"
+else
+  echo "ERROR: checksums file not found: $CHECKSUMS_FILE"
+  exit 1
+fi
+
+# Helper: compute SHA-256 of a downloaded artifact to pin it in checksums.env
+# Usage: bash install.sh --print-sha256 <file>
+print_sha256()
+{
+  if [ -f "$1" ]; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    echo "File not found: $1" >&2
+    return 1
+  fi
+}
+if [ "$1" == "--print-sha256" ] && [ -n "$2" ]; then
+  print_sha256 "$2"
+  exit 0
+fi
+
+# verify that a file matches the expected SHA-256 checksum
+# Fail closed: refuse to proceed when no checksum is pinned [SEC-04]
+verify_sha256()
+{
+  local file=$1
+  local expected=$2
+  if [ "$expected" == "SKIP_VERIFICATION" ]; then
+    echo "  ERROR: no checksum pinned for $file, refusing to proceed."
+    return 1
+  fi
+  local actual=$(sha256sum "$file" | awk '{print $1}')
+  if [ "$actual" != "$expected" ]; then
+    echo "  Checksum mismatch for $file!"
+    echo "  Expected: $expected"
+    echo "  Actual:   $actual"
+    return 1
+  fi
+  echo "  Checksum OK for $file"
+  return 0
+}
 
 # config file
 if [ "$(lsb_release -si)" == "Ubuntu" ]; then
@@ -99,26 +157,38 @@ else
   locale-gen
 fi
 
-# install wiringPi
-if hash gpio 2>/dev/null; then
-  echo 'Seems wiringPi has been installed, skip this step.'
-else
-  os=$(lsb_release -r | grep 'Release:' | sed 's/Release:\s*//')
-  if [ $os -le 10 ]; then
-    apt install -y wiringpi || ((ERR++))
-  elif [ $os -eq 11 ]; then
-    wget https://github.com/WiringPi/WiringPi/releases/download/3.2/wiringpi_3.2-bullseye_armhf.deb -O wiringpi.deb || ((ERR++))
-    apt install -y ./wiringpi.deb || ((ERR++))
-    rm wiringpi.deb
+# install GPIO tools: libgpiod by default [EVO-01] [STD-04], wiringPi if GPIO_BACKEND=wiringpi
+if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+  if hash gpio 2>/dev/null; then
+    echo 'Seems wiringPi has been installed, skip this step.'
   else
-    arch=$(dpkg --print-architecture)
-    if [ "$arch" == "arm64" ]; then
-      wget https://github.com/WiringPi/WiringPi/releases/download/3.2/wiringpi_3.2_arm64.deb -O wiringpi.deb || ((ERR++))
+    os=$(lsb_release -r | grep 'Release:' | sed 's/Release:\s*//')
+    if [ $os -le 10 ]; then
+      apt install -y wiringpi || ((ERR++))
+    elif [ $os -eq 11 ]; then
+      wget https://github.com/WiringPi/WiringPi/releases/download/3.2/wiringpi_3.2-bullseye_armhf.deb -O wiringpi.deb || ((ERR++))
+      verify_sha256 wiringpi.deb "$WIRINGPI_BULLSEYE_SHA256" || ((ERR++))
+      apt install -y ./wiringpi.deb || ((ERR++))
+      rm wiringpi.deb
     else
-      wget https://github.com/WiringPi/WiringPi/releases/download/3.2/wiringpi_3.2_armhf.deb -O wiringpi.deb || ((ERR++))
+      arch=$(dpkg --print-architecture)
+      if [ "$arch" == "arm64" ]; then
+        wget https://github.com/WiringPi/WiringPi/releases/download/3.2/wiringpi_3.2_arm64.deb -O wiringpi.deb || ((ERR++))
+        verify_sha256 wiringpi.deb "$WIRINGPI_ARM64_SHA256" || ((ERR++))
+      else
+        wget https://github.com/WiringPi/WiringPi/releases/download/3.2/wiringpi_3.2_armhf.deb -O wiringpi.deb || ((ERR++))
+        verify_sha256 wiringpi.deb "$WIRINGPI_ARMHF_SHA256" || ((ERR++))
+      fi
+      apt install -y ./wiringpi.deb || ((ERR++))
+      rm wiringpi.deb
     fi
-    apt install -y ./wiringpi.deb || ((ERR++))
-    rm wiringpi.deb
+  fi
+else
+  # default: install libgpiod (pinctrl is part of Raspberry Pi OS base)
+  if hash gpiomon 2>/dev/null && hash pinctrl 2>/dev/null; then
+    echo 'Seems libgpiod tools are installed already, skip this step.'
+  else
+    apt install -y libgpiod2 gpiod || ((ERR++))
   fi
 fi
 
@@ -129,6 +199,7 @@ if [ $ERR -eq 0 ]; then
     echo 'Seems wittypi is installed already, skip this step.'
   else
     wget https://www.uugear.com/repo/WittyPi4/LATEST -O wittyPi.zip || ((ERR++))
+    verify_sha256 wittyPi.zip "$WITTYPI_ZIP_SHA256" || ((ERR++))
     unzip wittyPi.zip -d wittypi || ((ERR++))
     cd wittypi
     chmod +x wittyPi.sh
@@ -137,9 +208,23 @@ if [ $ERR -eq 0 ]; then
     chmod +x beforeScript.sh
     chmod +x afterStartup.sh
     chmod +x beforeShutdown.sh
-    sed -e "s#/home/pi/wittypi#$DIR#g" init.sh >/etc/init.d/wittypi
-    chmod +x /etc/init.d/wittypi
-    update-rc.d wittypi defaults || ((ERR++))
+    # Choose one init mechanism explicitly: systemd when available, SysV as fallback [BUG-MAJ-06]
+    if [ -d /etc/systemd/system ] && hash systemctl 2>/dev/null; then
+      sed -e "s#/home/pi/wittypi#$DIR#g" wittypi.service > /etc/systemd/system/wittypi.service
+      systemctl daemon-reload 2>/dev/null
+      systemctl enable wittypi.service 2>/dev/null || ((ERR++))
+      # remove SysV registration to prevent double start
+      update-rc.d -f wittypi remove 2>/dev/null || true
+      rm -f /etc/init.d/wittypi
+    else
+      sed -e "s#/home/pi/wittypi#$DIR#g" init.sh >/etc/init.d/wittypi
+      chmod +x /etc/init.d/wittypi
+      update-rc.d wittypi defaults || ((ERR++))
+    fi
+    # install logrotate configuration [EVO-04]
+    if [ -d /etc/logrotate.d ]; then
+      sed -e "s#/home/pi/wittypi#$DIR#g" wittypi.logrotate > /etc/logrotate.d/wittypi
+    fi
     touch wittyPi.log
     touch schedule.log
     cd ..
@@ -149,8 +234,15 @@ if [ $ERR -eq 0 ]; then
   fi
 fi
 
-# install UUGear Web Interface
-curl https://www.uugear.com/repo/UWI/installUWI.sh | bash
+# install UUGear Web Interface [SEC-01]: download, verify checksum, then execute
+wget https://www.uugear.com/repo/UWI/installUWI.sh -O installUWI.sh || ((ERR++))
+if verify_sha256 installUWI.sh "$UWI_INSTALL_SHA256"; then
+  bash installUWI.sh
+else
+  echo 'Checksum verification failed for installUWI.sh, aborting its execution.'
+  ((ERR++))
+fi
+rm -f installUWI.sh
 
 echo
 if [ $ERR -eq 0 ]; then

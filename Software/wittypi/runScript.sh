@@ -10,6 +10,13 @@ if [ ! -z "$1" ]; then
   sleep $1
 fi
 
+# dry-run mode: third argument "dryrun" validates schedule.wpi without writing to RTC [EVO-05]
+DRYRUN=0
+if [ "$3" == "dryrun" ]; then
+  DRYRUN=1
+  log 'Dry-run mode: schedule will be validated but no RTC writes will be performed.'
+fi
+
 # get current directory and schedule file path
 cur_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 schedule_file="$cur_dir/schedule.wpi"
@@ -63,6 +70,10 @@ extract_duration()
 
 setup_off_state()
 {
+  if [ $DRYRUN -eq 1 ]; then
+    log "[dry-run] Would schedule next startup at:  $(date -d @$1 +'%Y-%m-%d %H:%M:%S')"
+    return 0
+  fi
   local res=$(check_sys_and_rtc_time)
   if [ ! -z "$res" ]; then
     log "$res"
@@ -77,6 +88,10 @@ setup_off_state()
 
 setup_on_state()
 {
+  if [ $DRYRUN -eq 1 ]; then
+    log "[dry-run] Would schedule next shutdown at: $(date -d @$1 +'%Y-%m-%d %H:%M:%S')"
+    return 0
+  fi
   local res=$(check_sys_and_rtc_time)
   if [ ! -z "$res" ]; then
     log "$res"
@@ -92,9 +107,13 @@ setup_on_state()
 if [ -f $schedule_file ]; then
 
   if [[ -z $(grep '[^[:space:]]' $schedule_file) ]] ; then
-    log 'The schedule script file is empty, clear scheduled startup and shutdown time.'
-    clear_startup_time
-    clear_shutdown_time
+    if [ $DRYRUN -eq 1 ]; then
+      log '[dry-run] Schedule file is empty, would clear scheduled startup and shutdown time (no RTC write).'
+    else
+      log 'The schedule script file is empty, clear scheduled startup and shutdown time.'
+      clear_startup_time
+      clear_shutdown_time
+    fi
     exit
   fi
 
@@ -107,6 +126,7 @@ if [ -f $schedule_file ]; then
       line=${line:0:$cpos-1}
     fi
     line=$(trim "$line")
+    line=${line%$'\r'}   # strip carriage return for CRLF files [BUG-MIN-04]
     if [[ $line == BEGIN* ]]; then
       begin=$(extract_timestamp "$line")
     elif [[ $line == END* ]]; then
@@ -116,6 +136,21 @@ if [ -f $schedule_file ]; then
       count=$((count+1))
     fi
   done < $schedule_file
+
+  # Validate schedule states: positive durations and alternating ON/OFF [EVO-06]
+  if [ $count -gt 0 ]; then
+    for (( i=0; i<$count; i++ )); do
+      d=$(extract_duration ${states[$i]})
+      if [[ $d -eq 0 ]]; then
+        log "State '${states[$i]}' has zero duration, aborting."
+        exit 1
+      fi
+      if [[ ${states[$i]} != ON* ]] && [[ ${states[$i]} != OFF* ]]; then
+        log "State '${states[$i]}' is neither ON nor OFF, aborting."
+        exit 1
+      fi
+    done
+  fi
 
   if [ $begin == 0 ] ; then
     log 'I can not find the begin time in the script...'
@@ -130,7 +165,7 @@ if [ -f $schedule_file ]; then
     if [ $((cur_time >= end)) == '1' ] ; then
       log 'The schedule script has ended already.'
     else
-      schedule_script_interrupted
+      schedule_script_interrupted $begin $end   # pass cycle bounds to remove month ambiguity [BUG-MAJ-02]
       interrupted=$?	# should be 0 if scheduled startup is in the future and shutdown is in the pass
       if [ ! -z "$2" ] && [ $interrupted == 0 ] ; then
         log 'Schedule script is interrupted, revising the schedule...'
@@ -144,6 +179,11 @@ if [ -f $schedule_file ]; then
       while [ $found_states != 2 ] && [ $((check_time < end)) == '1' ] ;
       do
         duration=$(extract_duration ${states[$index]})
+        # Reject zero-duration states to prevent infinite loop [BUG-CRIT-01]
+        if [[ $duration -eq 0 ]]; then
+          log "State '${states[$index]}' has zero duration, aborting."
+          exit 1
+        fi
         check_time=$((check_time+duration))
         if [ $found_off == 0 ] && [[ ${states[$index]} == OFF* ]] ; then
           found_off=1

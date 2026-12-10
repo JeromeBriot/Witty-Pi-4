@@ -1,12 +1,24 @@
 #!/bin/bash
 # file: utilities.sh
+
 #
 # This script provides some useful utility functions
 #
 
-export LC_ALL=en_GB.UTF-8
+# Only set locale if actually available, else fall back to C [BUG-MIN-03]
+if locale -a 2>/dev/null | grep -qi '^en_GB.utf-8$'; then
+  export LC_ALL=en_GB.UTF-8
+else
+  export LC_ALL=C
+fi
 
 if [ -z ${I2C_MC_ADDRESS+x} ]; then
+  # Absolute paths for sensitive commands run as root [STD-03]
+  readonly SHUTDOWN_BIN=$(command -v shutdown || echo /sbin/shutdown)
+  readonly I2CGET_BIN=$(command -v i2cget || echo /usr/sbin/i2cget)
+  readonly I2CSET_BIN=$(command -v i2cset || echo /usr/sbin/i2cset)
+  readonly I2CDETECT_BIN=$(command -v i2cdetect || echo /usr/sbin/i2cdetect)
+  readonly DATE_BIN=$(command -v date || echo /bin/date)
   readonly I2C_MC_ADDRESS=0x08
 
   readonly I2C_BUS=1
@@ -160,7 +172,7 @@ get_network_timestamp()
 
 is_mc_connected()
 {
-  local result=$(i2cdetect -y ${I2C_BUS})
+  local result=$("$I2CDETECT_BIN" -y ${I2C_BUS})
   if [[ $result == *"$(printf '%02x' $I2C_MC_ADDRESS)"* ]] ; then
     echo 1
   else
@@ -211,12 +223,22 @@ rtc_has_bad_time()
 
 get_rtc_timestamp()
 {
-  sec=$(bcd2dec $((0x7F&$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_SECONDS))))
-  min=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_MINUTES))
-  hour=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_HOURS))
-  date=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_DAYS))
-  month=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_MONTHS))
-  year=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_YEARS))
+  sec=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_SECONDS) || return 1
+  min=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_MINUTES) || return 1
+  hour=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_HOURS) || return 1
+  date=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_DAYS) || return 1
+  month=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_MONTHS) || return 1
+  year=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_RTC_YEARS) || return 1
+  if [ -z "$sec" ] || [ -z "$min" ] || [ -z "$hour" ] || [ -z "$date" ] || [ -z "$month" ] || [ -z "$year" ]; then
+    log 'Bus error reading RTC, aborting.'   # [BUG-CRIT-02]
+    return 1
+  fi
+  sec=$(bcd2dec $((0x7F&$(($sec)))))
+  min=$(bcd2dec $(($min)))
+  hour=$(bcd2dec $(($hour)))
+  date=$(bcd2dec $(($date)))
+  month=$(bcd2dec $(($month)))
+  year=$(bcd2dec $(($year)))
   echo $(date --date="$year-$month-$date $hour:$min:$sec" +%s)
 }
 
@@ -259,15 +281,21 @@ hex2dec()
 
 get_startup_time()
 {
-  sec=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_SECOND_ALARM1))
-  min=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_MINUTE_ALARM1))
-  hour=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_HOUR_ALARM1))
-  date=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_DAY_ALARM1))
+  local sec=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_SECOND_ALARM1) || return 1
+  local min=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_MINUTE_ALARM1) || return 1
+  local hour=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_HOUR_ALARM1) || return 1
+  local date=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_DAY_ALARM1) || return 1
+  sec=$(bcd2dec $(($sec)))
+  min=$(bcd2dec $(($min)))
+  hour=$(bcd2dec $(($hour)))
+  date=$(bcd2dec $(($date)))
   printf '%02d %02d:%02d:%02d\n' $date $hour $min $sec
 }
 
 set_startup_time()
 {
+  # Day is written last to minimize the non-atomic write window [BUG-MAJ-01].
+  # For full atomicity, the MCU alarm arming register would be needed (see report section 13.1).
   sec=$(dec2bcd $4)
   i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_SECOND_ALARM1 $sec
   min=$(dec2bcd $3)
@@ -288,15 +316,20 @@ clear_startup_time()
 
 get_shutdown_time()
 {
-  sec=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_SECOND_ALARM2))
-  min=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_MINUTE_ALARM2))
-  hour=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_HOUR_ALARM2))
-  date=$(bcd2dec $(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_DAY_ALARM2))
+  local sec=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_SECOND_ALARM2) || return 1
+  local min=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_MINUTE_ALARM2) || return 1
+  local hour=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_HOUR_ALARM2) || return 1
+  local date=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_DAY_ALARM2) || return 1
+  sec=$(bcd2dec $(($sec)))
+  min=$(bcd2dec $(($min)))
+  hour=$(bcd2dec $(($hour)))
+  date=$(bcd2dec $(($date)))
   printf '%02d %02d:%02d:%02d\n' $date $hour $min $sec
 }
 
 set_shutdown_time()
 {
+  # Day is written last to minimize the non-atomic write window [BUG-MAJ-01].
   sec=$(dec2bcd $4)
   i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_SECOND_ALARM2 $sec
   min=$(dec2bcd $3)
@@ -367,7 +400,7 @@ trim()
 
 current_timestamp()
 {
-  local rtctimestamp=$(get_rtc_timestamp)
+  local rtctimestamp=$(get_rtc_timestamp) || rtctimestamp=""
   if [ "$rtctimestamp" == "" ] ; then
     echo $(date +%s)
   else
@@ -379,6 +412,11 @@ wittypi_home="`dirname \"$0\"`"
 wittypi_home="`( cd \"$wittypi_home\" && pwd )`"
 log2file()
 {
+  # Skip file write if stdout is already redirected to the same log file [EVO-04]
+  local stdout_target=$(readlink /proc/self/fd/1 2>/dev/null)
+  if [ "$stdout_target" == "$wittypi_home/wittyPi.log" ]; then
+    return
+  fi
   local datetime='[xxxx-xx-xx xx:xx:xx]'
   if [ $TIME_UNKNOWN -eq 0 ]; then
     datetime=$(date +'[%Y-%m-%d %H:%M:%S]')
@@ -405,13 +443,16 @@ i2c_read()
   if [ $# -gt 3 ] ; then
     retry=$4
   fi
-  local result=$(i2cget -y $1 $2 $3)
+  local result=$("$I2CGET_BIN" -y $1 $2 $3)
   if [[ $result =~ ^0x[0-9a-fA-F]{2}$ ]] ; then
     echo $result;
+    return 0
   else
     retry=$(( $retry + 1 ))
     if [ $retry -eq 4 ] ; then
       log "I2C read $1 $2 $3 failed (result=$result), and no more retry."
+      echo ""      # explicit sentinel [BUG-CRIT-02]
+      return 1     # signal failure to caller
     else
       sleep 1
       log2file "I2C read $1 $2 $3 failed (result=$result), retrying $retry ..."
@@ -426,12 +467,13 @@ i2c_write()
   if [ $# -gt 4 ] ; then
     retry=$5
   fi
-  i2cset -y $1 $2 $3 $4
-  local result=$(i2c_read $1 $2 $3)
+  "$I2CSET_BIN" -y $1 $2 $3 $4
+  local result=$(i2c_read $1 $2 $3) || return 1
   if [ "$result" != $(dec2hex "$4") ] ; then
     retry=$(( $retry + 1 ))
     if [ $retry -eq 4 ] ; then
       log "I2C write $1 $2 $3 $4 failed (result=$result), and no more retry."
+      return 1   # propagate failure to caller [BUG-CRIT-02]
     else
       sleep 1
       log2file "I2C write $1 $2 $3 $4 failed (result=$result), retrying $retry ..."
@@ -440,11 +482,40 @@ i2c_write()
   fi
 }
 
+i2c_write_word()
+{
+  # 16-bit (word) I2C write with read-back verification [BUG-MAJ-07]
+  local bus=$1 addr=$2 reg=$3 value=$4
+  local retry=0
+  while [ $retry -lt 4 ]; do
+    "$I2CSET_BIN" -y $bus $addr $reg $value w 2>/dev/null
+    local readback=$("$I2CGET_BIN" -y $bus $addr $reg w 2>/dev/null)
+    if [ -n "$readback" ] && [ "$readback" == "$value" ]; then
+      return 0
+    fi
+    retry=$((retry+1))
+    sleep 1
+    log2file "I2C word write $bus $addr $reg $value failed (readback=$readback), retrying $retry ..."
+  done
+  log "I2C word write $bus $addr $reg $value failed (readback=$readback), and no more retry."
+  return 1
+}
+
 get_temperature()
 {
-  local data=$(i2cget -y $I2C_BUS $I2C_MC_ADDRESS $I2C_LM75B_TEMPERATURE w)
+  get_temperature_rec 0 "$@"
+}
 
-  #if [[ $data =~ ^0x[0-9a-fA-F]{4}$ && $data != 0xffff ]]; then
+get_temperature_rec()
+{
+  local depth=$1
+  shift
+  if [ $depth -ge 10 ]; then
+    echo -n "N/A"   # recursion limit reached [BUG-MIN-06]
+    return 1
+  fi
+  local data=$("$I2CGET_BIN" -y $I2C_BUS $I2C_MC_ADDRESS $I2C_LM75B_TEMPERATURE w)
+
   if [[ $data =~ ^0x[0-9a-fA-F]{4}$ ]]; then
     data=$(( ((($data&0xFF)<<8)|(($data&0xFF00)>>8))>>5 ))
     if [[ $data -ge 0x400 ]] ; then
@@ -460,7 +531,7 @@ get_temperature()
     fi
   else
     sleep 0.1
-    get_temperature
+    get_temperature_rec $((depth+1))   # bounded recursion [BUG-MIN-06]
   fi
 }
 
@@ -478,14 +549,115 @@ clear_alarm_flags()
   i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_FLAG_ALARM2 0
 }
 
+# GPIO abstraction layer [EVO-01] [STD-04]
+# Uses pinctrl/libgpiod by default; set GPIO_BACKEND=wiringpi to use legacy wiringPi.
+GPIO_BACKEND=${GPIO_BACKEND:-pinctrl}
+
+gpio_mode()
+{
+  local pin=$1
+  local mode=$2
+  if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+    gpio -g mode $pin $mode
+  else
+    pinctrl set $pin $mode
+  fi
+}
+
+# Combined input + pull-up in a single pinctrl call [BUG-MIN-10]
+gpio_mode_in_pullup()
+{
+  local pin=$1
+  if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+    gpio -g mode $pin up
+    gpio -g mode $pin in
+  else
+    pinctrl set $pin ip pu
+  fi
+}
+
+gpio_read()
+{
+  local pin=$1
+  if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+    gpio -g read $pin
+  else
+    # Normalize pinctrl output to a binary level: hi->1, lo->0 [BUG-CRIT-03]
+    local state=$(pinctrl get $pin)
+    case "$state" in
+      *" hi"*|*" hi ") echo 1 ;;
+      *" lo"*|*" lo ") echo 0 ;;
+      *) echo "" ; return 1 ;;
+    esac
+  fi
+}
+
+gpio_write()
+{
+  local pin=$1
+  local val=$2
+  if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+    gpio -g write $pin $val
+  else
+    if [ "$val" == "1" ]; then
+      pinctrl set $pin high
+    else
+      pinctrl set $pin low
+    fi
+  fi
+}
+
+gpio_wfi()
+{
+  local pin=$1
+  local edge=$2
+  if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+    gpio -g wfi $pin $edge
+  else
+    # libgpiod: gpiomon blocks until the edge event [EVO-01]
+    if [ "$edge" == "falling" ]; then
+      gpiomon --silent --falling-edge $pin
+    else
+      gpiomon --silent --rising-edge $pin
+    fi
+  fi
+}
+
+# Single-instance lock using noclobber [EVO-03]
+acquire_lock()
+{
+  local lockfile="$wittypi_home/.wittypi.lock"
+  if ( set -C; echo $$ > "$lockfile" ) 2>/dev/null; then
+    echo $$ > "$lockfile"
+    return 0
+  else
+    local holder=$(cat "$lockfile" 2>/dev/null)
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+      log "Another instance is already running (PID $holder), aborting."
+    else
+      # stale lock, take over — verify the write actually succeeded [BUG-MIN-12]
+      if echo $$ > "$lockfile" 2>/dev/null; then
+        return 0
+      fi
+      log "Cannot acquire lock file $lockfile (permission denied?), aborting."
+      return 1
+    fi
+    return 1
+  fi
+}
+
+release_lock()
+{
+  rm -f "$wittypi_home/.wittypi.lock" 2>/dev/null
+}
+
 do_shutdown()
 {
   local halt_pin=$1
   local has_mc=$2
 
   # restore halt pin
-  gpio -g mode $halt_pin in
-  gpio -g mode $halt_pin up
+  gpio_mode_in_pullup $halt_pin
 
   # clear alarm flags
   if [ "$has_mc" == "1" ] ; then
@@ -496,19 +668,40 @@ do_shutdown()
 
   # halt everything and shutdown
   if [ ! -f /boot/wittypi.lock ]; then
-    shutdown -h now
+    "$SHUTDOWN_BIN" -h now
   else
-    rm /boot/wittypi.lock
+    if rm -f /boot/wittypi.lock 2>/dev/null; then
+      log 'Lock file removed, skipping shutdown as requested.'   # [BUG-MIN-08]
+    else
+      log 'Warning: could not remove /boot/wittypi.lock (read-only?), proceeding with shutdown.'   # [BUG-MIN-08]
+      "$SHUTDOWN_BIN" -h now
+    fi
   fi
 }
 
 schedule_script_interrupted()
 {
-  local startup_time=$(get_startup_time)
-  local shutdown_time=$(get_shutdown_time)
+  # Args: cycle_begin cycle_end (epoch seconds from runScript.sh) [BUG-MAJ-02]
+  # Alarm dates are anchored to the cycle month; rolled forward to next month
+  # when they fall before cycle_begin or after cycle_end.
+  local cycle_begin=${1:-0}
+  local cycle_end=${2:-0}
+  if [ "$cycle_begin" == "0" ] || [ "$cycle_end" == "0" ]; then
+    log 'schedule_script_interrupted called without cycle bounds, cannot resolve month.'
+    return 1
+  fi
+  local startup_time=$(get_startup_time) || return 1
+  local shutdown_time=$(get_shutdown_time) || return 1
   if [ "$startup_time" != '00 00:00:00' ] && [ "$shutdown_time" != '00 00:00:00' ] ; then
-    local st_timestamp=$(date --date="$(date +%Y-%m-)$startup_time" +%s)
-    local sd_timestamp=$(date --date="$(date +%Y-%m-)$shutdown_time" +%s)
+    local ref_month=$(date -d @$cycle_begin +%Y-%m)
+    local st_timestamp=$(date --date="${ref_month}-${startup_time}" +%s)
+    if [ $st_timestamp -le $cycle_begin ] || [ $st_timestamp -gt $cycle_end ]; then
+      st_timestamp=$(date --date="${ref_month}-${startup_time} +1 month" +%s)
+    fi
+    local sd_timestamp=$(date --date="${ref_month}-${shutdown_time}" +%s)
+    if [ $sd_timestamp -le $cycle_begin ] || [ $sd_timestamp -gt $cycle_end ]; then
+      sd_timestamp=$(date --date="${ref_month}-${shutdown_time} +1 month" +%s)
+    fi
     local cur_timestamp=$(date +%s)
     if [ $st_timestamp -gt $cur_timestamp ] && [ $sd_timestamp -lt $cur_timestamp ] ; then
       return 0
@@ -519,34 +712,42 @@ schedule_script_interrupted()
 
 get_power_mode()
 {
-  local mode=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_POWER_MODE)
+  local mode=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_POWER_MODE) || { log 'Bus error reading power mode.'; return 1; }
+  if [ -z "$mode" ]; then
+    log 'Bus error: empty power mode value.'   # [BUG-CRIT-02]
+    return 1
+  fi
   echo $(($mode))
 }
 
 get_input_voltage()
 {
-  local i=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_IN_I)
-  local d=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_IN_D)
+  local i=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_IN_I) || return 1
+  local d=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_IN_D) || return 1
+  if [ -z "$i" ] || [ -z "$d" ]; then log 'Bus error reading Vin.'; return 1; fi   # [BUG-CRIT-02]
   calc $(($i))+$(($d))/100
 }
 
 get_output_voltage()
 {
-  local i=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_OUT_I)
-  local d=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_OUT_D)
+  local i=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_OUT_I) || return 1
+  local d=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_VOLTAGE_OUT_D) || return 1
+  if [ -z "$i" ] || [ -z "$d" ]; then log 'Bus error reading Vout.'; return 1; fi   # [BUG-CRIT-02]
   calc $(($i))+$(($d))/100
 }
 
 get_output_current()
 {
-  local i=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CURRENT_OUT_I)
-  local d=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CURRENT_OUT_D)
+  local i=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CURRENT_OUT_I) || return 1
+  local d=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CURRENT_OUT_D) || return 1
+  if [ -z "$i" ] || [ -z "$d" ]; then log 'Bus error reading Iout.'; return 1; fi   # [BUG-CRIT-02]
   calc $(($i))+$(($d))/100
 }
 
 get_low_voltage_threshold()
 {
-  local lowVolt=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_LOW_VOLTAGE)
+  local lowVolt=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_LOW_VOLTAGE) || return 1
+  if [ -z "$lowVolt" ]; then log 'Bus error reading low voltage threshold.'; return 1; fi   # [BUG-CRIT-02]
   if [ $(($lowVolt)) == 255 ]; then
     lowVolt='disabled'
   else
@@ -558,7 +759,8 @@ get_low_voltage_threshold()
 
 get_recovery_voltage_threshold()
 {
-  local recVolt=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_RECOVERY_VOLTAGE)
+  local recVolt=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_RECOVERY_VOLTAGE) || return 1
+  if [ -z "$recVolt" ]; then log 'Bus error reading recovery voltage threshold.'; return 1; fi   # [BUG-CRIT-02]
   if [ $(($recVolt)) == 255 ]; then
     recVolt='disabled'
   else
@@ -684,8 +886,12 @@ clear_below_temperature_action()
 
 check_sys_and_rtc_time()
 {
-  local rtc_ts=$(get_rtc_timestamp)
+  local rtc_ts=$(get_rtc_timestamp) || return 1
   local sys_ts=$(get_sys_timestamp)
+  if [ -z "$rtc_ts" ]; then
+    log '[Warning] Could not read RTC time for comparison.'   # [BUG-CRIT-02]
+    return 1
+  fi
   local delta=$((rtc_ts-sys_ts))
   if [ "${delta#-}" -gt 10 ]; then
     local rtc_t=$(date +'%Y-%m-%d %H:%M:%S %Z' -d @$rtc_ts)

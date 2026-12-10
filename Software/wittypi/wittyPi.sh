@@ -1,5 +1,5 @@
-[ -z $BASH ] && { exec bash "$0" "$@" || exit; }
 #!/bin/bash
+[ -z $BASH ] && { exec bash "$0" "$@" || exit; }
 # file: wittyPi.sh
 #
 # Run this application to interactly configure your Witty Pi
@@ -12,6 +12,10 @@ if [ -z "$my_dir" ] ; then
   exit 1
 fi
 . $my_dir/utilities.sh
+
+# single-instance lock [EVO-03]
+acquire_lock || { echo 'Another wittyPi instance is running, aborting.'; exit 1; }
+trap release_lock EXIT
 
 echo '================================================================================'
 echo '|                                                                              |'
@@ -37,17 +41,29 @@ if one_wire_confliction ; then
 	exit
 fi
 
-# do not run further if wiringPi is not installed
-if ! hash gpio 2>/dev/null; then
-  echo ''
-  log 'Seems wiringPi is not installed, please run again the latest installation script to fix this.'
-  echo ''
-  exit
+# do not run further if GPIO tools are not available [EVO-01]
+if [ "$GPIO_BACKEND" == "wiringpi" ]; then
+  if ! hash gpio 2>/dev/null; then
+    echo ''
+    log 'Seems wiringPi is not installed, please run again the latest installation script to fix this.'
+    echo ''
+    exit
+  fi
+else
+  if ! hash pinctrl 2>/dev/null || ! hash gpiomon 2>/dev/null; then
+    echo ''
+    log 'Seems libgpiod/pinctrl is not installed, please install libgpiod2 and gpiod.'
+    echo ''
+    exit
+  fi
 fi
 
 if [ $(is_mc_connected) -eq 1 ]; then
-  firmwareID=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ID)
-  firmwareRev=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_FW_REVISION)
+  firmwareID=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_ID) || firmwareID=0   # [BUG-MAJ-05]
+  firmwareRev=$(i2c_read ${I2C_BUS} $I2C_MC_ADDRESS $I2C_FW_REVISION) || firmwareRev=0   # [BUG-MAJ-05]
+else
+  firmwareID=0   # [BUG-MAJ-05]
+  firmwareRev=0   # [BUG-MAJ-05]
 fi
 
 # interactive actions
@@ -139,6 +155,12 @@ choose_schedule_script()
   local res=$(check_sys_and_rtc_time)
   if [ -z "$res" ]; then
     local files=($my_dir/schedules/*.wpi)
+    # filter out non-existent glob matches [BUG-MIN-01]
+    local existing=()
+    for f in "${files[@]}"; do
+      [ -f "$f" ] && existing+=("$f")
+    done
+    files=("${existing[@]}")
     local count=${#files[@]}
     echo "  I can see $count schedule scripts in the \"schedules\" directory:"
     for (( i=0; i<$count; i++ ));
@@ -165,7 +187,9 @@ configure_low_voltage_threshold()
 {
   if [ $(($firmwareID)) -eq 55 ]; then
     read -p 'Input low voltage (3.0~4.2, value in volts, 0=Disabled): ' threshold
-    if (( $(awk "BEGIN {print ($threshold >= 3.0 && $threshold <= 4.2)}") )); then
+    if ! [[ $threshold =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+      echo 'Please input a numeric value ...' && sleep 2
+    elif (( $(awk "BEGIN {print ($threshold >= 3.0 && $threshold <= 4.2)}") )); then
       local t=$(calc $threshold*10)
       set_low_voltage_threshold ${t%.*}
       local ts=$(printf 'Low voltage threshold set to %.1fV!\n' $threshold)
@@ -178,7 +202,9 @@ configure_low_voltage_threshold()
     fi
   else
     read -p 'Input low voltage (2.0~25.0, value in volts, 0=Disabled): ' threshold
-    if (( $(awk "BEGIN {print ($threshold >= 2.0 && $threshold <= 25.0)}") )); then
+    if ! [[ $threshold =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+      echo 'Please input a numeric value ...' && sleep 2
+    elif (( $(awk "BEGIN {print ($threshold >= 2.0 && $threshold <= 25.0)}") )); then
       local t=$(calc $threshold*10)
       set_low_voltage_threshold ${t%.*}
       local ts=$(printf 'Low voltage threshold set to %.1fV!\n' $threshold)
@@ -211,7 +237,9 @@ configure_recovery_voltage_threshold()
   else
     # Witty Pi 4 and Mini
     read -p 'Input recovery voltage (2.0~25.0, value in volts, 0=Disabled): ' threshold
-    if (( $(awk "BEGIN {print ($threshold >= 2.0 && $threshold <= 25.0)}") )); then
+    if ! [[ $threshold =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+      echo 'Please input a numeric value ...' && sleep 2
+    elif (( $(awk "BEGIN {print ($threshold >= 2.0 && $threshold <= 25.0)}") )); then
       local t=$(calc $threshold*10)
       set_recovery_voltage_threshold ${t%.*}
       local ts=$(printf 'Recovery voltage threshold set to %.1fV!\n' $threshold)
@@ -284,7 +312,9 @@ set_power_cut_delay()
     maxVal='25.0'
   fi
   read -p "Input new delay (0.0~$maxVal: value in seconds): " delay
-  if (( $(awk "BEGIN {print ($delay >= 0 && $delay <= $maxVal)}") )); then
+  if ! [[ $delay =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo 'Please input a numeric value ...' && sleep 2
+  elif (( $(awk "BEGIN {print ($delay >= 0 && $delay <= $maxVal)}") )); then
     local d=$(calc $delay*10)
     i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_POWER_CUT_DELAY ${d%.*}
     log "Power cut delay set to $delay seconds!" && sleep 2
@@ -296,7 +326,9 @@ set_power_cut_delay()
 set_pulsing_interval()
 {
 	read -p 'Input new interval (value in seconds, 1~20): ' interval
-	if [ $interval -ge 1 ] && [ $interval -le 20 ]; then
+	if ! [[ $interval =~ ^[0-9]+$ ]]; then
+	  echo 'Please input a positive integer' && sleep 2
+	elif [ $interval -ge 1 ] && [ $interval -le 20 ]; then
 	  i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_PULSE_INTERVAL $interval
 	  log "Pulsing interval set to $interval seconds!" && sleep 2
 	else
@@ -307,7 +339,9 @@ set_pulsing_interval()
 set_white_led_duration()
 {
 	read -p 'Input new duration for white LED (value in milliseconds, 0~254): ' duration
-	if [ $duration -ge 0 ] && [ $duration -le 254 ]; then
+	if ! [[ $duration =~ ^[0-9]+$ ]]; then
+	  echo 'Please input a positive integer' && sleep 2
+	elif [ $duration -ge 0 ] && [ $duration -le 254 ]; then
 		i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_BLINK_LED $duration
 		log "White LED duration set to $duration!" && sleep 2
 	else
@@ -318,7 +352,9 @@ set_white_led_duration()
 set_dummy_load_duration()
 {
 	read -p 'Input new duration for dummy load (value in milliseconds, 0~254): ' duration
-	if [ $duration -ge 0 ] && [ $duration -le 254 ]; then
+	if ! [[ $duration =~ ^[0-9]+$ ]]; then
+	  echo 'Please input a positive integer' && sleep 2
+	elif [ $duration -ge 0 ] && [ $duration -le 254 ]; then
 		i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_DUMMY_LOAD $duration
 		log "Dummy load duration set to $duration!" && sleep 2
 	else
@@ -329,7 +365,9 @@ set_dummy_load_duration()
 set_vin_adjustment()
 {
 	read -p 'Input Vin adjustment (-1.27~1.27: value in volts): ' vinAdj
-  if (( $(awk "BEGIN {print ($vinAdj >= -1.27 && $vinAdj <= 1.27)}") )); then
+  if ! [[ $vinAdj =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+    echo 'Please input a numeric value ...' && sleep 2
+  elif (( $(awk "BEGIN {print ($vinAdj >= -1.27 && $vinAdj <= 1.27)}") )); then
     local adj=$(calc $vinAdj*100)
     if (( $(awk "BEGIN {print ($adj < 0)}") )); then
     	adj=$((255+$adj))
@@ -345,7 +383,9 @@ set_vin_adjustment()
 set_vout_adjustment()
 {
 	read -p 'Input Vout adjustment (-1.27~1.27: value in volts): ' voutAdj
-  if (( $(awk "BEGIN {print ($voutAdj >= -1.27 && $voutAdj <= 1.27)}") )); then
+  if ! [[ $voutAdj =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+    echo 'Please input a numeric value ...' && sleep 2
+  elif (( $(awk "BEGIN {print ($voutAdj >= -1.27 && $voutAdj <= 1.27)}") )); then
     local adj=$(calc $voutAdj*100)
     if (( $(awk "BEGIN {print ($adj < 0)}") )); then
     	adj=$((255+$adj))
@@ -361,7 +401,9 @@ set_vout_adjustment()
 set_iout_adjustment()
 {
 	read -p 'Input Iout adjustment (-1.27~1.27: value in amps): ' ioutAdj
-  if (( $(awk "BEGIN {print ($ioutAdj >= -1.27 && $ioutAdj <= 1.27)}") )); then
+  if ! [[ $ioutAdj =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+    echo 'Please input a numeric value ...' && sleep 2
+  elif (( $(awk "BEGIN {print ($ioutAdj >= -1.27 && $ioutAdj <= 1.27)}") )); then
     local adj=$(calc $ioutAdj*100)
     if (( $(awk "BEGIN {print ($adj < 0)}") )); then
     	adj=$((255+$adj))
@@ -378,7 +420,9 @@ set_default_on_delay()
 {
   if [ $(($firmwareRev)) -ge 2 ]; then
     read -p 'Wait how many seconds before Auto-ON (0~10): ' delay
-  	if [ $delay -ge 0 ] && [ $delay -le 10 ]; then
+  	if ! [[ $delay =~ ^[0-9]+$ ]]; then
+  	  echo 'Please input a positive integer' && sleep 2
+  	elif [ $delay -ge 0 ] && [ $delay -le 10 ]; then
   	  i2c_write ${I2C_BUS} $I2C_MC_ADDRESS $I2C_CONF_DEFAULT_ON_DELAY $delay
   	  log "Default ON delay set to $delay seconds!" && sleep 2
   	else
@@ -582,8 +626,8 @@ while true; do
     voltages+="Vout=$(printf %.02f $vout)V, Iout=$(printf %.02f $iout)A"
     
     if [ $(($firmwareID)) -eq 55 ]; then
-      chrg=$(gpio -g read $CHRG_PIN)
-      stdby=$(gpio -g read $STDBY_PIN)
+      chrg=$(gpio_read $CHRG_PIN)
+      stdby=$(gpio_read $STDBY_PIN)
       if [ "$chrg" == "1" ] && [ "$stdby" == "1" ]; then
         voltages+=" (discharging battery...)"
       elif [ "$chrg" == "0" ] && [ "$stdby" == "1" ]; then
