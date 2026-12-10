@@ -560,7 +560,13 @@ gpio_mode()
   if [ "$GPIO_BACKEND" == "wiringpi" ]; then
     gpio -g mode $pin $mode
   else
-    pinctrl set $pin $mode
+    # [BUG-CRIT-06] pinctrl expects op/ip function states,
+    # not wiringPi-style out/in arguments
+    if [ "$mode" == "out" ]; then
+      pinctrl set $pin op
+    else
+      pinctrl set $pin ip
+    fi
   fi
 }
 
@@ -599,10 +605,12 @@ gpio_write()
   if [ "$GPIO_BACKEND" == "wiringpi" ]; then
     gpio -g write $pin $val
   else
+    # [BUG-CRIT-06] pinctrl expects op state with dh/dl level,
+    # not wiringPi-style high/low arguments
     if [ "$val" == "1" ]; then
-      pinctrl set $pin high
+      pinctrl set $pin op dh
     else
-      pinctrl set $pin low
+      pinctrl set $pin op dl
     fi
   fi
 }
