@@ -618,7 +618,7 @@ gpio_wfi()
     # libgpiod 1.x and 2.x command line interfaces
     if gpiomon --help 2>&1 | grep -q -- '--edges'; then
       # libgpiod 2.x interface (confirmed v2.2.1 on trixie): edges and chip
-      gpiomon --edges "$edge" --chip gpiochip0 "$pin" > /dev/null
+      gpiomon --edges "$edge" --num-events=1 --chip gpiochip0 "$pin" > /dev/null   # [BUG-CRIT-05] exit after first edge
     else
       # libgpiod 1.x interface
       if [ "$edge" == "falling" ]; then
