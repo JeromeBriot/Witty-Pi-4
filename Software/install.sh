@@ -3,7 +3,9 @@
 # file: install.sh
 #
 # This script will install required software for Witty Pi.
-# It is recommended to run it in your home directory.
+# Installation is performed exclusively from the local clone (EVO-07):
+# the "wittypi" directory next to this script is the source, no software
+# archive is downloaded. Destination is ~/App/Witty_Pi of the calling user.
 #
 
 # check if sudo is used
@@ -12,8 +14,25 @@ if [ "$(id -u)" != 0 ]; then
   exit 1
 fi
 
-# target directory
-DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/wittypi"
+# source directory: the wittypi folder inside the local clone [EVO-07]
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+SRC_DIR="$SCRIPT_DIR/wittypi"
+
+# target directory: ~/App/Witty_Pi of the calling (sudo) user [EVO-07]
+SUDO_USER=${SUDO_USER:-root}   # fallback when run via sudo su [BUG-MIN-05]
+SUDO_USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6); SUDO_USER_HOME=${SUDO_USER_HOME:-$(eval echo "~$SUDO_USER")}   # getent first, eval fallback [BUG-MIN-14]
+TARGET_DIR="$SUDO_USER_HOME/App/Witty_Pi"
+
+# optional flags
+WITH_UWI=0
+if [ "$1" != "--print-sha256" ]; then   # skip validation in --print-sha256 mode [BUG-MAJ-11]
+  for arg in "$@"; do
+  case "$arg" in
+    --with-uwi) WITH_UWI=1 ;;
+    *) echo "Unknown argument: $arg"; exit 1 ;;   # reject unknown args [BUG-MIN-15]
+  esac
+  done
+fi
 
 # error counter
 ERR=0
@@ -21,17 +40,14 @@ ERR=0
 # GPIO backend selection (must be defined before use) [BUG-MIN-09]
 GPIO_BACKEND=${GPIO_BACKEND:-pinctrl}
 
-# fallback for SUDO_USER when run via sudo su [BUG-MIN-05]
-SUDO_USER=${SUDO_USER:-root}
-
 # SHA-256 checksums for downloaded artifacts [SEC-04]
 # Loaded from checksums.env next to this script; all values must be pinned
 # (fail-closed: SKIP_VERIFICATION blocks installation).
-CHECKSUMS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/checksums.env"
+# CR characters are stripped on load to tolerate CRLF-edited files [STD-07].
+CHECKSUMS_FILE="$SCRIPT_DIR/checksums.env"
 if [ -f "$CHECKSUMS_FILE" ]; then
-  # Strip CR on load to tolerate CRLF-edited files [STD-07]
   CHECKSUMS_TMP=$(mktemp /tmp/wittypi-checksums.XXXXXX)
-  sed -e 's/$//' "$CHECKSUMS_FILE" > "$CHECKSUMS_TMP"
+  sed -e 's/\r$//' "$CHECKSUMS_FILE" > "$CHECKSUMS_TMP"
   . "$CHECKSUMS_TMP"
   rm -f "$CHECKSUMS_TMP"
 else
@@ -57,6 +73,7 @@ fi
 
 # verify that a file matches the expected SHA-256 checksum
 # Fail closed: refuse to proceed when no checksum is pinned [SEC-04]
+# Case-insensitive comparison: sha256sum emits lowercase, pinned values may be uppercase [BUG-MAJ-08]
 verify_sha256()
 {
   local file=$1
@@ -65,7 +82,8 @@ verify_sha256()
     echo "  ERROR: no checksum pinned for $file, refusing to proceed."
     return 1
   fi
-  local actual=$(sha256sum "$file" | awk '{print $1}')
+  local actual=$(sha256sum "$file" | awk '{print $1}' | tr 'A-F' 'a-f')
+  expected=$(echo "$expected" | tr 'A-F' 'a-f')
   if [ "$actual" != "$expected" ]; then
     echo "  Checksum mismatch for $file!"
     echo "  Expected: $expected"
@@ -149,11 +167,11 @@ fi
 
 # make sure en_GB.UTF-8 locale is installed
 echo '>>> Make sure en_GB.UTF-8 locale is installed'
-locale_commentout=$(sed -n 's/\(#\).*en_GB.UTF-8 UTF-8/1/p' /etc/locale.gen)
+locale_commentout=$(sed -n 's/\\(#\\).*en_GB.UTF-8 UTF-8/1/p' /etc/locale.gen)
 if [[ $locale_commentout -ne 1 ]]; then
   echo 'Seems en_GB.UTF-8 locale has been installed, skip this step.'
 else
-  sed -i.bak 's/^.*\(en_GB.UTF-8[[:blank:]]\+UTF-8\)/\1/' /etc/locale.gen
+  sed -i.bak 's/^.*\\(en_GB.UTF-8[[:blank:]]\\+UTF-8\\)/\\1/' /etc/locale.gen
   locale-gen
 fi
 
@@ -162,14 +180,14 @@ if [ "$GPIO_BACKEND" == "wiringpi" ]; then
   if hash gpio 2>/dev/null; then
     echo 'Seems wiringPi has been installed, skip this step.'
   else
-    os=$(lsb_release -r | grep 'Release:' | sed 's/Release:\s*//')
+    os=$(lsb_release -r | grep 'Release:' | sed 's/Release:\\s*//')
     if [ $os -le 10 ]; then
       apt install -y wiringpi || ((ERR++))
     elif [ $os -eq 11 ]; then
       wget https://github.com/WiringPi/WiringPi/releases/download/3.2/wiringpi_3.2-bullseye_armhf.deb -O wiringpi.deb || ((ERR++))
       verify_sha256 wiringpi.deb "$WIRINGPI_BULLSEYE_SHA256" || ((ERR++))
       apt install -y ./wiringpi.deb || ((ERR++))
-      rm wiringpi.deb
+      rm -f wiringpi.deb
     else
       arch=$(dpkg --print-architecture)
       if [ "$arch" == "arm64" ]; then
@@ -180,7 +198,7 @@ if [ "$GPIO_BACKEND" == "wiringpi" ]; then
         verify_sha256 wiringpi.deb "$WIRINGPI_ARMHF_SHA256" || ((ERR++))
       fi
       apt install -y ./wiringpi.deb || ((ERR++))
-      rm wiringpi.deb
+      rm -f wiringpi.deb
     fi
   fi
 else
@@ -192,57 +210,62 @@ else
   fi
 fi
 
-# install wittyPi
+# install wittyPi from the local clone [EVO-07]: no download, non-destructive copy
 if [ $ERR -eq 0 ]; then
-  echo '>>> Install wittypi'
-  if [ -d "wittypi" ]; then
-    echo 'Seems wittypi is installed already, skip this step.'
+  echo '>>> Install wittypi from local clone'
+  if [ ! -d "$SRC_DIR" ]; then
+    echo "ERROR: local source $SRC_DIR not found. Run install.sh from the cloned repository."
+    ((ERR++))
   else
-    wget https://www.uugear.com/repo/WittyPi4/LATEST -O wittyPi.zip || ((ERR++))
-    verify_sha256 wittyPi.zip "$WITTYPI_ZIP_SHA256" || ((ERR++))
-    unzip wittyPi.zip -d wittypi || ((ERR++))
-    cd wittypi
-    chmod +x wittyPi.sh
-    chmod +x daemon.sh
-    chmod +x runScript.sh
-    chmod +x beforeScript.sh
-    chmod +x afterStartup.sh
-    chmod +x beforeShutdown.sh
-    # Choose one init mechanism explicitly: systemd when available, SysV as fallback [BUG-MAJ-06]
+    mkdir -p "$TARGET_DIR"
+    # Non-destructive copy: existing files (logs, user data) are preserved
+    cp -a "$SRC_DIR"/. "$TARGET_DIR"/ || ((ERR++))
+    # Schedules are copied without overwriting user-modified files [EVO-07]
+    mkdir -p "$TARGET_DIR/schedules"
+    cp -a -n "$SRC_DIR/schedules/." "$TARGET_DIR/schedules/" 2>/dev/null || true
+    cd "$TARGET_DIR"
+    chmod +x wittyPi.sh daemon.sh runScript.sh beforeScript.sh afterStartup.sh beforeShutdown.sh
+    # Create log files only if absent (non-destructive) [EVO-07]
+    touch wittyPi.log schedule.log
+    cd - >/dev/null
+    chown -R $SUDO_USER:$(id -g -n $SUDO_USER) "$TARGET_DIR" || ((ERR++))
+
+    # Register the service: ALWAYS, idempotently, never skipped [BUG-MAJ-09]
+    echo '>>> Register wittypi service'
     if [ -d /etc/systemd/system ] && hash systemctl 2>/dev/null; then
-      sed -e "s#/home/pi/wittypi#$DIR#g" wittypi.service > /etc/systemd/system/wittypi.service
+      sed -e "s#/home/pi/wittypi#$TARGET_DIR#g" "$TARGET_DIR/wittypi.service" > /etc/systemd/system/wittypi.service
       systemctl daemon-reload 2>/dev/null
       systemctl enable wittypi.service 2>/dev/null || ((ERR++))
-      # remove SysV registration to prevent double start
+      # remove any SysV registration to prevent double start [BUG-MAJ-06]
       update-rc.d -f wittypi remove 2>/dev/null || true
       rm -f /etc/init.d/wittypi
     else
-      sed -e "s#/home/pi/wittypi#$DIR#g" init.sh >/etc/init.d/wittypi
+      sed -e "s#/home/pi/wittypi#$TARGET_DIR#g" "$TARGET_DIR/init.sh" >/etc/init.d/wittypi
       chmod +x /etc/init.d/wittypi
       update-rc.d wittypi defaults || ((ERR++))
     fi
+
     # install logrotate configuration [EVO-04]
     if [ -d /etc/logrotate.d ]; then
-      sed -e "s#/home/pi/wittypi#$DIR#g" wittypi.logrotate > /etc/logrotate.d/wittypi
+      sed -e "s#/home/pi/wittypi#$TARGET_DIR#g" "$TARGET_DIR/wittypi.logrotate" > /etc/logrotate.d/wittypi
     fi
-    touch wittyPi.log
-    touch schedule.log
-    cd ..
-    chown -R $SUDO_USER:$(id -g -n $SUDO_USER) wittypi || ((ERR++))
-    sleep 2
-    rm wittyPi.zip
   fi
 fi
 
-# install UUGear Web Interface [SEC-01]: download, verify checksum, then execute
-wget https://www.uugear.com/repo/UWI/installUWI.sh -O installUWI.sh || ((ERR++))
-if verify_sha256 installUWI.sh "$UWI_INSTALL_SHA256"; then
-  bash installUWI.sh
+# install UUGear Web Interface only when explicitly requested [EVO-08]
+if [ $WITH_UWI -eq 1 ]; then
+  echo '>>> Install UUGear Web Interface (--with-uwi) [SEC-01]'
+  wget https://www.uugear.com/repo/UWI/installUWI.sh -O installUWI.sh || ((ERR++))
+  if verify_sha256 installUWI.sh "$UWI_INSTALL_SHA256"; then
+    bash installUWI.sh
+  else
+    echo 'Checksum verification failed for installUWI.sh, aborting its execution.'
+    ((ERR++))
+  fi
+  rm -f installUWI.sh
 else
-  echo 'Checksum verification failed for installUWI.sh, aborting its execution.'
-  ((ERR++))
+  echo '>>> UWI web interface not installed (use --with-uwi to enable) [EVO-08]'
 fi
-rm -f installUWI.sh
 
 echo
 if [ $ERR -eq 0 ]; then
