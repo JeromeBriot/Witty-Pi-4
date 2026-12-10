@@ -5,6 +5,12 @@
 # Run this application to interactly configure your Witty Pi
 #
 
+# check if sudo is used
+if [ "$(id -u)" != 0 ]; then
+  echo 'Sorry, you need to run this script with sudo'
+  exit 1
+fi
+
 # include utilities scripts in same directory
 my_dir="`dirname \"$0\"`"
 my_dir="`( cd \"$my_dir\" && pwd )`"
@@ -632,17 +638,17 @@ while true; do
 		  voltages+="Vin=$(printf %.02f $vin)V, "
 		fi
     voltages+="Vout=$(printf %.02f $vout)V, Iout=$(printf %.02f $iout)A"
-    
+
     if [ $(($firmwareID)) -eq 55 ]; then
       chrg=$(gpio_read $CHRG_PIN)
       stdby=$(gpio_read $STDBY_PIN)
       if [ "$chrg" == "1" ] && [ "$stdby" == "1" ]; then
         voltages+=" (discharging battery...)"
       elif [ "$chrg" == "0" ] && [ "$stdby" == "1" ]; then
-        voltages+=" (charging battery...)"  
+        voltages+=" (charging battery...)"
       fi
     fi
-    
+
     echo "$voltages"
   fi
 
