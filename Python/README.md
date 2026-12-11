@@ -61,6 +61,21 @@ pip install -r requirements-dev.txt    # for development / running tests
 python -m pytest tests/                # 103 tests, no hardware required
 ```
 
+### Hardware tests (optional, read-only)
+
+`tests/test_hardware.py` runs the same API against the real board (no
+transport injected, so the default `SMBus2Transport` opens `/dev/i2c-1`).
+It is skipped unless explicitly enabled on the target:
+
+```bash
+WITTYPI_RUN_HARDWARE_TESTS=1 python -m pytest tests/test_hardware.py
+```
+
+It performs read-only checks only (detection, voltages, current,
+temperature, RTC, `dump()`), so it is safe to run while the `wittypi` service
+is active. Write operations (alarms, thresholds, schedules) are validated
+manually, see [HARDWARE_TESTS.md](HARDWARE_TESTS.md).
+
 ## Usage
 
 ### Connect and read
