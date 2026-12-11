@@ -85,6 +85,8 @@ The software in `Software/wittypi/` has been audited and fixed through several r
 
 The review, corrections, and improvements to the companion software in this fork were carried out with **Mistral Vibe**, the coding agent from [Mistral AI](https://mistral.ai), powered by the **Mistral Large 4** model (`mistral-large-4-0`).
 
+The code was tested on a **Raspberry Pi 4** running **Debian GNU/Linux 13.8 (trixie)** with kernel **Linux 6.18.65+rpt-rpi-v8**.
+
 Tools and references used during this work:
 
 *   [Mistral Vibe](https://mistral.ai) / Mistral Large 4 (`mistral-large-4-0`) — AI coding agent used for code analysis, patching, and review, running as an extension in [Visual Studio Code](https://code.visualstudio.com/) (version 1.30.0).
