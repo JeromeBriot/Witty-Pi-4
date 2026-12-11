@@ -8,8 +8,7 @@ import subprocess
 
 import pytest
 
-from wittypi.exceptions import WittyPiLockError
-from wittypi.lock import WittyPiLock, default_lock_path
+from wittypi import WittyPiLock, WittyPiLockError, default_lock_path
 
 
 def dead_pid() -> int:

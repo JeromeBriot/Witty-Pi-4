@@ -5,7 +5,7 @@
 
 import pytest
 
-from wittypi.utils import bcd_to_dec, decode_signed_byte, dec_to_bcd, encode_signed_byte
+from wittypi import bcd_to_dec, decode_signed_byte, dec_to_bcd, encode_signed_byte
 
 
 @pytest.mark.parametrize("bcd,dec", [(0x00, 0), (0x09, 9), (0x10, 10), (0x59, 59),

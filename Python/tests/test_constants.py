@@ -3,10 +3,10 @@
 # @author Jerome Briot
 # @date 11/12/2026
 
-from wittypi.constants import (
-    ActionReason,
+from wittypi import (
     DEFAULT_I2C_ADDRESS,
     DEFAULT_I2C_BUS,
+    ActionReason,
     Register,
     register_name,
 )

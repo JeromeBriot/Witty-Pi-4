@@ -8,9 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from wittypi import WittyPi
-from wittypi.constants import Register
-from wittypi.exceptions import WittyPiError, WittyPiNotConnectedError
+from wittypi import Register, WittyPi, WittyPiError, WittyPiNotConnectedError
 from fakes import FakeTransport
 
 
@@ -393,6 +391,20 @@ def test_injected_transport_is_not_closed_by_default():
     with WittyPi(transport=fake) as wp:
         assert wp.init()
     assert not fake.closed
+
+
+def test_public_api_reexported_from_package_root():
+    # the reference interface is the package root: from wittypi import ...
+    import wittypi
+
+    for name in wittypi.__all__:
+        assert hasattr(wittypi, name), name
+    assert wittypi.WittyPi is WittyPi
+    assert issubclass(wittypi.WittyPiError, Exception)
+    assert issubclass(wittypi.WittyPiNotConnectedError, wittypi.WittyPiError)
+    assert issubclass(wittypi.WittyPiCommunicationError, wittypi.WittyPiError)
+    assert issubclass(wittypi.WittyPiLockError, wittypi.WittyPiError)
+    assert issubclass(wittypi.ScheduleError, wittypi.WittyPiError)
 
 
 def test_library_has_no_print_input_sys_exit_or_logging_config(tmp_path):

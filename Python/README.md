@@ -44,22 +44,54 @@ wittypi/
     schedule.py       # schedule.wpi parsing and next-event computation
     wittypi.py        # WittyPi facade class
 tests/                # unit tests, no hardware needed (FakeTransport)
-requirements.txt
-requirements-dev.txt
+pyproject.toml        # PEP 621 packaging: pip install .
+LICENSE
 ```
 
-## Dependencies
+## Installation
 
-- Python 3.13 (developed and tested on 3.13; any 3.10+ should work)
-- `smbus2>=0.4.3` (runtime, Raspberry Pi only; imported lazily so the package
-  can be imported and tested off-hardware)
-- `pytest` for the test suite (see `requirements-dev.txt`)
+On the Raspberry Pi, clone the repository, create a virtual environment and
+install the package:
 
 ```bash
-pip install -r requirements.txt        # on the Raspberry Pi
-pip install -r requirements-dev.txt    # for development / running tests
-python -m pytest tests/                # 103 tests, no hardware required
+git clone <repository-url>
+cd Witty-Pi-4/Python
+python3 -m venv .venv
+source .venv/bin/activate
+pip install .              # install the wittypi4 package
+pip install -e '.[dev]'  # development: editable install + pytest
 ```
+
+Note: on Raspberry Pi OS Bookworm and later, pip refuses system-wide installs
+(PEP 668 externally-managed environment). The virtual environment is the
+recommended way; `--break-system-packages` is explicitly discouraged.
+
+Dependencies: Python 3.13+ and `smbus2>=0.4.3`, both declared in
+`pyproject.toml` (the single source of truth); `pytest` comes from the `dev`
+extra. `smbus2` is imported lazily, so the package can be imported and unit
+tested off-hardware.
+
+## Running the tests
+
+Two equivalent ways, no `requirements.txt` needed (dependencies come from
+`pyproject.toml`):
+
+1. Directly from the cloned repository, without installing the package —
+   `conftest.py` puts the `Python/` directory on `sys.path`, so only `pytest`
+   must be available in the interpreter (`smbus2` is not needed: it is
+   imported lazily and the unit tests use the in-memory FakeTransport):
+
+   ```bash
+   cd Witty-Pi-4/Python
+   python3 -m pytest tests/            # unit tests, no hardware required
+   ```
+
+2. From the virtual environment, after installing the package, so the tests
+   also validate the installation:
+
+   ```bash
+   python -m pytest tests/            # unit tests, no hardware required
+   ```
 
 ### Hardware tests (optional, read-only)
 
@@ -159,8 +191,7 @@ as-is, never closed by the library):
 
 ```python
 import smbus2
-from wittypi import WittyPi
-from wittypi.transport import SMBus2Transport
+from wittypi import SMBus2Transport, WittyPi
 
 bus = smbus2.SMBus(1)                     # opened and owned by the caller
 transport = SMBus2Transport(bus, address=0x08)

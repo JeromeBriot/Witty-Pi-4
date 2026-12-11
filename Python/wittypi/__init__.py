@@ -14,7 +14,14 @@ Typical usage::
                                              wp.input_voltage, wp.temperature)
 """
 
-from .constants import ActionReason, Register, register_name
+from .constants import (
+    DEFAULT_I2C_ADDRESS,
+    DEFAULT_I2C_BUS,
+    MAX_ATTEMPTS,
+    ActionReason,
+    Register,
+    register_name,
+)
 from .exceptions import (
     ScheduleError,
     WittyPiCommunicationError,
@@ -33,11 +40,15 @@ from .schedule import (
 )
 from .service import ServiceCoordinator, restart_service, stop_service
 from .transport import I2CTransport, SMBus2Transport
+from .utils import bcd_to_dec, dec_to_bcd, decode_signed_byte, encode_signed_byte
 from .wittypi import AlarmTime, WittyPi
 
-__version__ = "1.0.0"
+__version__ = "0.1.0"
 
 __all__ = [
+    "DEFAULT_I2C_ADDRESS",
+    "DEFAULT_I2C_BUS",
+    "MAX_ATTEMPTS",
     "ActionReason",
     "AlarmTime",
     "I2CTransport",
@@ -55,8 +66,12 @@ __all__ = [
     "WittyPiLockError",
     "WittyPiNotConnectedError",
     "apply_schedule",
+    "bcd_to_dec",
     "compute_next_events",
+    "dec_to_bcd",
+    "decode_signed_byte",
     "default_lock_path",
+    "encode_signed_byte",
     "parse_schedule",
     "register_name",
     "restart_service",

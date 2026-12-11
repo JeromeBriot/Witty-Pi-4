@@ -7,10 +7,14 @@ from datetime import datetime
 
 import pytest
 
-from wittypi import WittyPi
-from wittypi.constants import Register
-from wittypi.exceptions import ScheduleError
-from wittypi.schedule import apply_schedule, compute_next_events, parse_schedule
+from wittypi import (
+    Register,
+    ScheduleError,
+    WittyPi,
+    apply_schedule,
+    compute_next_events,
+    parse_schedule,
+)
 from fakes import FakeTransport
 
 REFERENCE = """\

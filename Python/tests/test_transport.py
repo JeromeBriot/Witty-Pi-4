@@ -5,8 +5,7 @@
 
 import pytest
 
-from wittypi.constants import MAX_ATTEMPTS, Register
-from wittypi.exceptions import WittyPiCommunicationError
+from wittypi import MAX_ATTEMPTS, Register, WittyPiCommunicationError
 from fakes import FakeTransport
 
 

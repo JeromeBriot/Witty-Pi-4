@@ -12,7 +12,7 @@ write verification paths.
 
 from typing import Dict, Optional, Set
 
-from wittypi.transport import I2CTransport
+from wittypi import I2CTransport
 
 
 class FakeTransport(I2CTransport):
@@ -81,7 +81,7 @@ class FakeTransport(I2CTransport):
     @classmethod
     def connected_board(cls) -> "FakeTransport":
         """A fake board that answers detection: firmware ID 0x26, revision 6."""
-        from wittypi.constants import Register
+        from wittypi import Register
 
         return cls(registers={
             Register.I2C_ID: 0x26,
